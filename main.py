@@ -5,8 +5,16 @@ make.fun bounty: u-gabrieldo-one-shot-typescript-prompt-formula-7166b351
 "One-Shot TypeScript Prompt Formula"
 
 A small program (standard library only) that writes one text to
-``output/entry.txt``: the reusable prompt formula a developer pastes to an
-AI coding agent to produce a clean, zero-bug TypeScript app in a single pass.
+``entry.txt`` under ``$MAKEFUN_OUTPUT_DIR`` (default ``/output``): the
+reusable prompt formula a developer pastes to an AI coding agent to
+produce a clean, zero-bug TypeScript app in a single pass.
+
+Output contract: the text is UTF-8 of 1 to 1000 characters, not only
+whitespace, with no trailing newline. The program checks those rules
+itself — with a specific error per gate — before it writes anything,
+so a bad edit fails loudly here instead of silently failing in the
+grader. Character count is by Unicode code point, matching the gate.
+Nothing is written under the repository root.
 
 The formula — SHIP-IT:
 
@@ -28,11 +36,6 @@ The formula — SHIP-IT:
 Placeholders ([APP], [USER], [STACK], [GOAL], [INPUTS->OUTPUTS], [DONE])
 keep it reusable across projects, and the [FAST] / [STRICT] variants dial
 the test burden without ever touching the gates.
-
-The gate only accepts UTF-8 text of 1 to 1000 characters, not only
-whitespace. The program checks those rules itself before it writes
-anything, so a bad edit fails loudly here instead of silently failing in
-the grader. Character count is by Unicode code point, matching the gate.
 """
 
 import os
@@ -63,10 +66,30 @@ FORMULA = (
 
 MIN_CHARS = 1
 MAX_CHARS = 1000
+OUTPUT_FILENAME = "entry.txt"
+DEFAULT_OUTPUT_DIR = "/output"
+
+
+class EntryError(ValueError):
+    """A gate violation in the entry text, with a specific message."""
+
+
+def check_structure(text: str) -> str | None:
+    """The formula is a SHIP-IT mnemonic: all six steps plus variants."""
+    missing = [
+        marker
+        for marker in ("S \u2014", "H \u2014", "I \u2014", "P \u2014", "T \u2014", "Variants:")
+        if marker not in text
+    ]
+    if missing:
+        return f"formula is missing its parts: {', '.join(missing)}"
+    return None
 
 
 def check(text: str) -> str | None:
     """Return a problem description when the text breaks a gate rule."""
+    if not isinstance(text, str):
+        return f"entry is not text (got {type(text).__name__})"
     if not text.strip():
         return "entry is empty or only whitespace"
     if len(text) < MIN_CHARS:
@@ -77,20 +100,41 @@ def check(text: str) -> str | None:
         text.encode("utf-8")
     except UnicodeEncodeError as exc:
         return f"entry is not valid UTF-8: {exc}"
-    return None
+    return check_structure(text)
 
 
-def main() -> int:
-    problem = check(FORMULA)
+def validate(text: str) -> None:
+    """Raise EntryError naming the exact gate the text breaks."""
+    problem = check(text)
     if problem is not None:
-        print(f"gate check failed: {problem}", file=sys.stderr)
-        return 1
+        raise EntryError(problem)
 
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+
+def output_dir() -> str:
+    """The directory the entry is written to (env override or default)."""
+    return os.environ.get("MAKEFUN_OUTPUT_DIR") or DEFAULT_OUTPUT_DIR
+
+
+def write_entry(text: str, out_dir: str) -> tuple[str, bytes]:
+    """Validate, write, and read back the entry; return (path, bytes)."""
+    validate(text)
     os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "entry.txt")
+    out_path = os.path.join(out_dir, OUTPUT_FILENAME)
     with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(FORMULA)
+        handle.write(text)
+    with open(out_path, "rb") as handle:
+        written = handle.read()
+    if written != text.encode("utf-8"):
+        raise EntryError("written entry.txt is not byte-identical to the text")
+    return out_path, written
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        out_path, written = write_entry(FORMULA, output_dir())
+    except EntryError as exc:
+        print(f"gate check failed: {exc}", file=sys.stderr)
+        return 1
     print(f"wrote {len(FORMULA)} characters to {out_path}")
     return 0
 
